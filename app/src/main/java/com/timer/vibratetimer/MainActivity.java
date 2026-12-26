@@ -1,15 +1,13 @@
 package com.timer.vibratetimer;
 
-import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -21,6 +19,8 @@ import android.widget.Toast;
 
 public class MainActivity extends Activity {
 
+    private EditText etMidMinutes;
+    private EditText etMidSeconds;
     private EditText etWaitMinutes;
     private EditText etVibrateSeconds;
     private TextView tvStatus;
@@ -30,6 +30,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        etMidMinutes = findViewById(R.id.etMidMinutes);
+        etMidSeconds = findViewById(R.id.etMidSeconds);
         etWaitMinutes = findViewById(R.id.etWaitMinutes);
         etVibrateSeconds = findViewById(R.id.etVibrateSeconds);
         tvStatus = findViewById(R.id.tvStatus);
@@ -40,20 +42,45 @@ public class MainActivity extends Activity {
         Button btnBattery = findViewById(R.id.btnBattery);
 
         requestNotificationPermissionIfNeeded();
-        updateStatusText();
 
         btnStart.setOnClickListener(v -> {
-            int waitMin = parsePositiveInt(etWaitMinutes.getText().toString(), 5);
-            int vibSec = parsePositiveInt(etVibrateSeconds.getText().toString(), 5);
+            int midMin = parseNonNegativeInt(etMidMinutes.getText().toString().trim(), 3);
+            int midSec = parseNonNegativeInt(etMidSeconds.getText().toString().trim(), 1);
+            int mainMin = parsePositiveInt(etWaitMinutes.getText().toString().trim(), 5);
+            int mainSec = parsePositiveInt(etVibrateSeconds.getText().toString().trim(), 5);
+
+            if (midMin >= mainMin) {
+                midMin = 0; // Disable mid alert if it's >= main cycle
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                if (am != null && !am.canScheduleExactAlarms()) {
+                    Toast.makeText(this, "Please allow Exact Alarms for non-stop timer.", Toast.LENGTH_LONG).show();
+                    Intent exactIntent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                    exactIntent.setData(Uri.parse("package:" + getPackageName()));
+                    try {
+                        startActivity(exactIntent);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
 
             Intent intent = new Intent(this, VibrateService.class);
             intent.setAction(VibrateService.ACTION_START);
-            intent.putExtra(VibrateService.EXTRA_WAIT_MS, waitMin * 60L * 1000L);
-            intent.putExtra(VibrateService.EXTRA_VIBRATE_MS, vibSec * 1000L);
+            intent.putExtra(VibrateService.EXTRA_MID_WAIT_MS, midMin * 60_000L);
+            intent.putExtra(VibrateService.EXTRA_MID_VIBRATE_MS, midSec * 1_000L);
+            intent.putExtra(VibrateService.EXTRA_MAIN_WAIT_MS, mainMin * 60_000L);
+            intent.putExtra(VibrateService.EXTRA_MAIN_VIBRATE_MS, mainSec * 1_000L);
 
             startForegroundService(intent);
-            tvStatus.setText("Status: Running (" + waitMin + " min wait -> " + vibSec + "s vibrate)");
-            Toast.makeText(this, "Timer started! You can turn off the screen.", Toast.LENGTH_SHORT).show();
+
+            if (midMin > 0 && midSec > 0) {
+                tvStatus.setText("Status: Running (" + midMin + "m->" + midSec + "s, " + mainMin + "m->" + mainSec + "s)");
+            } else {
+                tvStatus.setText("Status: Running (" + mainMin + "m->" + mainSec + "s)");
+            }
+            Toast.makeText(this, "Timer started! Safe for long screen-off use.", Toast.LENGTH_SHORT).show();
         });
 
         btnStop.setOnClickListener(v -> {
@@ -83,26 +110,17 @@ public class MainActivity extends Activity {
     }
 
     private void updateStatusText() {
-        if (VibrateService.isRunning) {
+        if (VibrateService.isRunning(this)) {
             tvStatus.setText("Status: Running in background");
         } else {
             tvStatus.setText("Status: Stopped");
         }
     }
 
-    private int parsePositiveInt(String text, int fallback) {
-        try {
-            int val = Integer.parseInt(text.trim());
-            return val > 0 ? val : fallback;
-        } catch (Exception e) {
-            return fallback;
-        }
-    }
-
     private void requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 101);
             }
         }
     }
@@ -115,21 +133,26 @@ public class MainActivity extends Activity {
         } else {
             vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         }
+        if (vibrator != null && vibrator.hasVibrator()) {
+            vibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE));
+        }
+    }
 
-        if (vibrator == null || !vibrator.hasVibrator()) return;
+    private int parsePositiveInt(String text, int fallback) {
+        try {
+            int val = Integer.parseInt(text);
+            return val > 0 ? val : fallback;
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
 
-        VibrationEffect effect = VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE);
-        if (Build.VERSION.SDK_INT >= 33) {
-            VibrationAttributes attrs = new VibrationAttributes.Builder()
-                    .setUsage(VibrationAttributes.USAGE_ALARM)
-                    .build();
-            vibrator.vibrate(effect, attrs);
-        } else {
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build();
-            vibrator.vibrate(effect, attrs);
+    private int parseNonNegativeInt(String text, int fallback) {
+        try {
+            int val = Integer.parseInt(text);
+            return val >= 0 ? val : fallback;
+        } catch (Exception e) {
+            return fallback;
         }
     }
 }
